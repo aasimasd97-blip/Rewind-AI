@@ -1,0 +1,15 @@
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: ../sandbox/Dockerfile
+    working_dir: /app
+    command: python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+    ports:
+      - "127.0.0.1:8000:8000"
+    env_file:
+      - .env
+    volumes:
+      - ./backend:/app
+      - ./runtime:/app/runtime
+    restart: unless-stopped

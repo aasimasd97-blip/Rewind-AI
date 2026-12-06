@@ -1,0 +1,4 @@
+{
+  "service_name": "rewind-demo-loader",
+  "max_workers": 4
+}

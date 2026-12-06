@@ -1,0 +1,40 @@
+# Environments and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+secrets.json
+secrets.yaml
+secrets.yml
+
+# Virtualenvs and dependencies
+.venv/
+venv/
+env/
+node_modules/
+frontend/node_modules/
+
+# Git and caches
+.git/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Runtime artifacts and databases
+runtime/
+*.db
+*.sqlite
+*.sqlite3
+
+# Build outputs and tests
+dist/
+build/
+frontend/dist/
+backend/tests/
+fixtures/
