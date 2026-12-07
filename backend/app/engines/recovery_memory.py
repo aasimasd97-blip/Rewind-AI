@@ -134,6 +134,11 @@ class RecoveryMemoryEngine:
         query: str | None = None,
         limit: int = 10,
     ) -> list[RecoveryMemoryRecord]:
+        # Investigation lookups must never substitute unrelated recent history.
+        # A missing evidence argument is reserved for the manual memory browser.
+        if evidence is not None and not any(ev.error_type for ev in evidence):
+            return []
+        allowed_types = {ev.error_type for ev in evidence or [] if ev.error_type}
         matched_ids: list[str] = []
 
         # 1. Exact deterministic signature match first
@@ -187,6 +192,8 @@ class RecoveryMemoryEngine:
                 pass
 
         if not matched_ids:
+            if evidence is not None:
+                return []
             if query and query.strip():
                 like_q = f"%{query.strip()}%"
                 return (
@@ -212,6 +219,8 @@ class RecoveryMemoryEngine:
             .filter(RecoveryMemoryRecord.id.in_(matched_ids))
             .all()
         )
+        if evidence is not None:
+            records = [r for r in records if r.error_type in allowed_types and r.outcome == "SUCCESS"]
         by_id = {r.id: r for r in records}
         return [by_id[mid] for mid in matched_ids if mid in by_id][:limit]
 

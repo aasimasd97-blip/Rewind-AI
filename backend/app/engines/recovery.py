@@ -122,6 +122,10 @@ class RecoveryApplicationEngine:
                 p = safe_resolve_within(target_root, rel_posix)
                 if p.exists():
                     p.unlink(missing_ok=True)
+            investigation.status = WorkflowState.FAILED.value
+            investigation.error_message = "Recovery patch rejected; original files restored from backup. Start a fresh investigation."
+            investigation.checkpoint_stage = WorkflowState.REPRODUCING.value
+            db.commit()
             raise RecoveryApplicationError(f"Failed to apply recovery patch: {exc}") from exc
 
         modified_file_hashes: dict[str, str] = {}

@@ -25,7 +25,7 @@ from app.database.models import (
 from app.database.session import get_db
 from app.engines.recovery import RecoveryApplicationEngine, RecoveryApplicationError
 from app.orchestration.workflow import WorkflowOrchestrator, event_bus
-from app.schemas.common import WorkflowState
+from app.schemas.common import VerificationStatus, WorkflowState
 from app.schemas.investigation import (
     EvidenceItem,
     InvestigationCreateRequest,
@@ -294,6 +294,10 @@ def approve_and_apply_recovery(
     if not project or not cand:
         raise HTTPException(status_code=404, detail="Project or candidate not found.")
 
+    if inv.status != WorkflowState.AWAITING_APPROVAL.value:
+        raise HTTPException(status_code=409, detail="Investigation is not awaiting approval. Do not reapply an old recovery; start a fresh investigation if needed.")
+    if cand.verification_status not in {VerificationStatus.VERIFIED.value, VerificationStatus.PARTIALLY_VERIFIED.value}:
+        raise HTTPException(status_code=409, detail="Selected candidate has not passed verification.")
     try:
         tx = recovery_engine.apply_recovery(db, inv, project, cand, payload)
         return serialize_transaction(tx)

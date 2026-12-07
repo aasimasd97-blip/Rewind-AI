@@ -32,3 +32,14 @@ frontend/.vite/
 Thumbs.db
 .vscode/
 .idea/
+# Backend backups
+backend_backup_source_grounding_*/
+backend_fix_backup_*/
+
+# Correction scripts
+rewind_backend_fix.py
+rewind_source_grounding_fix.py
+
+# Credentials and archives
+.env
+*.zip

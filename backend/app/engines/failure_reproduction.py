@@ -119,7 +119,7 @@ class FailureReproductionEngine:
                 exit_code=exec_res.exit_code,
                 stdout=exec_res.stdout,
                 stderr=exec_res.stderr,
-                traceback=tb,
+                traceback=tb or (redact_secrets(user_traceback) if failed and user_traceback else None),
                 duration_ms=exec_res.duration_ms,
                 timed_out=False,
                 isolation_mode=exec_res.isolation_mode,

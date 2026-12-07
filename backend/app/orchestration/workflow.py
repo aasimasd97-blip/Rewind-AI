@@ -378,6 +378,7 @@ class WorkflowOrchestrator:
                     max_candidates=constraints.max_candidates,
                     preferred_model=constraints.preferred_model,
                     source_path=source_path,
+                    problem_description=inv.problem_description,
                 )
                 metrics.llm_requests += int(plan_llm_stats.get("requests", 0))
                 metrics.llm_prompt_tokens += int(plan_llm_stats.get("prompt_tokens", 0))
@@ -422,6 +423,22 @@ class WorkflowOrchestrator:
                     "INFO",
                     f"Generated {len(planned)} recovery candidate(s) with validated unified diffs.",
                 )
+
+                if plan_llm_stats.get("reason"):
+                    self._log(db, inv.id, WorkflowState.PLANNING.value, "WARNING",
+                              "Groq planning did not produce a structured response (check provider settings and quota).")
+                for reason in plan_llm_stats.get("rejected_plans", []):
+                    self._log(db, inv.id, WorkflowState.PLANNING.value, "WARNING",
+                              "Candidate rejected during patch validation: " + reason)
+                if not planned:
+                    inv.selected_candidate_id = None
+                    inv.checkpoint_stage = WorkflowState.REPRODUCING.value
+                    db.commit()
+                    detail = (f"Reproduction status={reproduction.status}, exit={reproduction.exit_code}. "
+                              if reproduction else "No reproduction result. ")
+                    if reproduction and reproduction.blocked_reason:
+                        detail += reproduction.blocked_reason + " "
+                    return self._fail(db, inv, detail + "No applicable recovery candidates were generated. Review terminal output and planning logs.")
 
             # Stage 6 & 7: TESTING_CANDIDATES -> VERIFYING
             if start_idx <= 6:
@@ -523,8 +540,10 @@ class WorkflowOrchestrator:
                 )
 
                 top_ranked = sorted(evaluated, key=lambda x: x.get("rank_position", 999))
-                if top_ranked:
-                    inv.selected_candidate_id = top_ranked[0]["id"]
+                eligible = [c for c in top_ranked if c["verification_report"].status in {
+                    VerificationStatus.VERIFIED, VerificationStatus.PARTIALLY_VERIFIED
+                }]
+                inv.selected_candidate_id = eligible[0]["id"] if eligible else None
 
                 timeline.append(
                     self.timeline_engine.make_event(
@@ -541,6 +560,17 @@ class WorkflowOrchestrator:
             if is_cancelled():
                 return self._cancel(db, inv)
 
+            eligible = db.query(CandidateRecord).filter(
+                CandidateRecord.investigation_id == inv.id,
+                CandidateRecord.verification_status.in_([
+                    VerificationStatus.VERIFIED.value, VerificationStatus.PARTIALLY_VERIFIED.value
+                ]),
+            ).first()
+            if eligible is None:
+                inv.selected_candidate_id = None
+                inv.checkpoint_stage = WorkflowState.REPRODUCING.value
+                db.commit()
+                return self._fail(db, inv, "No recovery candidate passed verification. Review Recovery Laboratory and execution logs.")
             self._transition(
                 db,
                 inv,

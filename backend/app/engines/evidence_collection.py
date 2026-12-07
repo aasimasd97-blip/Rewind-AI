@@ -10,7 +10,7 @@ from packaging.specifiers import InvalidSpecifier, SpecifierSet
 
 from app.schemas.investigation import EvidenceItem, ReproductionResult
 from app.schemas.project import ProjectIntelligenceReport
-from app.security.path_guard import is_excluded_path
+from app.security.path_guard import is_excluded_path, safe_resolve_within
 from app.security.redaction import is_secret_file, redact_secrets
 
 
@@ -20,7 +20,7 @@ _STDLIB_MODULES: set[str] = getattr(
 
 _FRAME_RE = re.compile(r'File "([^"]+)", line (\d+)(?:, in ([^\n]+))?')
 _ERROR_LINE_RE = re.compile(
-    r"^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):\s*(.+)$", re.MULTILINE
+    r"^[ \t]*(?:E[ \t]+)?([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception))(?::[ \t]*(.*))?[ \t]*$", re.MULTILINE
 )
 _ENV_KEY_RE = re.compile(
     r"""os\.(?:environ(?:\.get)?|getenv)[\[(]\s*["']([A-Z0-9_]+)["']"""
@@ -82,6 +82,31 @@ class EvidenceCollectionEngine:
 
         if combined_logs.strip():
             self._extract_from_traceback_and_logs(combined_logs, workspace_path, add_item)
+
+        # Preserve an observed failure even when the exception parser cannot classify it.
+        if reproduction and reproduction.status == "reproduced" and not items:
+            command = reproduction.command or failing_command or "unknown command"
+            tokens = command.split()
+            source = "runtime_log"
+            if len(tokens) >= 2 and tokens[0] in {"python", "python3"} and tokens[1].endswith(".py"):
+                from app.security.path_guard import safe_resolve_within
+                try:
+                    path = safe_resolve_within(workspace_path, tokens[1])
+                    if path.is_file() and not is_secret_file(path):
+                        source = path.relative_to(workspace_path.resolve()).as_posix()
+                except Exception:
+                    pass
+            add_item(
+                source=source,
+                observation=f"Sandbox command {command!r} failed with exit code {reproduction.exit_code}; no specific exception was parsed.",
+                category="runtime_exception",
+                error_type="UnclassifiedRuntimeFailure",
+                raw_snippet=combined_logs[-500:] or None,
+            )
+        if reproduction and reproduction.timed_out and not items:
+            add_item(source="runtime_log", observation="Sandbox command timed out.",
+                     category="runtime_exception", error_type="TimeoutError",
+                     raw_snippet=combined_logs[-500:] or None)
 
         # 2. Static syntax errors from Project Intelligence
         for syn in intelligence.syntax_errors:
@@ -158,21 +183,24 @@ class EvidenceCollectionEngine:
     def _extract_from_traceback_and_logs(
         self, text: str, workspace_path: Path, add_item
     ) -> None:
-        frames = _FRAME_RE.findall(text)
-        last_file, last_line = ("runtime_log", None)
-        if frames:
-            for raw_file, raw_line, _fn in reversed(frames):
-                if raw_file.startswith("<"):
-                    continue
+        # pytest short traces use "file.py:line: in function" instead of File/line.
+        # Preserve frame order and only associate actual project files.
+        pytest_frame = re.compile(r"^\s*(.+?\.py):(\d+):(?:\s+in\b[^\n]*|\s*)$", re.MULTILINE)
+        frames = [(m.start(), m.group(1), m.group(2)) for m in _FRAME_RE.finditer(text)]
+        frames += [(m.start(), m.group(1).strip(), m.group(2)) for m in pytest_frame.finditer(text)]
+        frames.sort(key=lambda frame: frame[0])
+        last_file, last_line = "runtime_log", None
+        for _, raw_file, raw_line in reversed(frames):
+            if raw_file.startswith("<"):
+                continue
+            try:
                 norm = self._normalize_traceback_path(raw_file, workspace_path)
-                if (workspace_path / norm).exists():
-                    last_file = norm
-                    last_line = int(raw_line)
+                target = safe_resolve_within(workspace_path, norm)
+                if target.is_file() and not is_secret_file(target) and not is_excluded_path(target.relative_to(workspace_path.resolve())):
+                    last_file, last_line = target.relative_to(workspace_path.resolve()).as_posix(), int(raw_line)
                     break
-            else:
-                raw_file, raw_line, _fn = frames[-1]
-                last_file = self._normalize_traceback_path(raw_file, workspace_path)
-                last_line = int(raw_line)
+            except Exception:
+                continue
 
         recognized_types = {
             "ModuleNotFoundError": "missing_dependency_or_import",
@@ -182,6 +210,9 @@ class EvidenceCollectionEngine:
             "NameError": "name_error",
             "AttributeError": "attribute_error",
             "TypeError": "type_error",
+            "ZeroDivisionError": "runtime_exception",
+            "ValueError": "runtime_exception",
+            "IndexError": "runtime_exception",
             "KeyError": "key_error",
             "FileNotFoundError": "invalid_file_path",
             "AssertionError": "failed_assertion",
